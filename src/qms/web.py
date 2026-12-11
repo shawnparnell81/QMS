@@ -13,7 +13,8 @@ import time
 from http import cookies
 from typing import Optional
 from urllib.parse import parse_qs
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from qms.core import QMSCore
 from qms.database import QMSDatabase
@@ -159,17 +160,38 @@ def _dedupe(headers: list) -> list:
     return list(reversed(out))
 
 
+class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    """Serve each connection in its own thread.
+
+    Browsers (notably Chrome) open speculative connections that never send a
+    request; a single-threaded server blocks on them and the page hangs.
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class _QuietHandler(WSGIRequestHandler):
+    timeout = 30  # drop idle / stalled connections
+
     def log_message(self, fmt, *args):  # keep console readable
         pass
 
 
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8000) -> None:
     app = QMSWebApp(db_path)
-    with make_server(host, port, app, handler_class=_QuietHandler) as httpd:
-        print(f"QMS web UI running at http://{host}:{port}  (Ctrl+C to stop)")
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    httpd = make_server(host, port, app, server_class=_ThreadingWSGIServer, handler_class=_QuietHandler)
+    print(f"QMS web UI running at http://{host}:{port}  (Ctrl+C to stop)", flush=True)
+    # Run the server in a background thread so Ctrl+C is always delivered to
+    # the main thread (on Windows a blocking socket call can swallow it).
+    worker = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.5)
+    except KeyboardInterrupt:
+        print("Stopping QMS web UI...", flush=True)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
