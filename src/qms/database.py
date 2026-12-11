@@ -69,6 +69,14 @@ class QMSDatabase:
                 # Duplicate column / already-exists errors are expected when
                 # backfilling audit columns on a database that already has them.
                 conn.rollback()
+        # Registry-managed QMS modules (tables + legacy-table extensions).
+        from qms.registry import schema_statements
+
+        for statement in schema_statements():
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                conn.rollback()
         conn.commit()
 
     # ---- helpers -----------------------------------------------------------

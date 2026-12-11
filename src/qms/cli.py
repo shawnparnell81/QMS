@@ -109,7 +109,121 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_log.add_argument("--user", type=int, required=True)
     p_audit_log.add_argument("--limit", type=int, default=50)
 
+    # ---- Full QMS (registry-driven modules) -------------------------------
+    p_serve = sub.add_parser("serve", help="run the web user interface")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8000)
+
+    sub.add_parser("seed-demo", help="load demo data into an empty database")
+    sub.add_parser("modules", help="list all QMS modules")
+
+    p_list = sub.add_parser("list", help="list records of a module")
+    p_list.add_argument("module")
+    p_list.add_argument("--status")
+    p_list.add_argument("--search")
+
+    p_show = sub.add_parser("show", help="show a record as JSON")
+    p_show.add_argument("module")
+    p_show.add_argument("id", type=int)
+
+    p_create = sub.add_parser("create", help="create a record: create MODULE field=value ...")
+    p_create.add_argument("module")
+    p_create.add_argument("fields", nargs="*", metavar="field=value")
+    p_create.add_argument("--user", type=int, required=True)
+
+    p_update = sub.add_parser("update", help="update a record: update MODULE ID field=value ...")
+    p_update.add_argument("module")
+    p_update.add_argument("id", type=int)
+    p_update.add_argument("fields", nargs="+", metavar="field=value")
+    p_update.add_argument("--user", type=int, required=True)
+    p_update.add_argument("--reason")
+
+    p_tr = sub.add_parser("transition", help="change workflow status of a record")
+    p_tr.add_argument("module")
+    p_tr.add_argument("id", type=int)
+    p_tr.add_argument("status")
+    p_tr.add_argument("--user", type=int, required=True)
+    p_tr.add_argument("--reason")
+
+    sub.add_parser("kpis", help="print quality KPIs")
+    p_due = sub.add_parser("due", help="list overdue / upcoming items")
+    p_due.add_argument("--days", type=int, default=30)
+    p_spc = sub.add_parser("spc", help="SPC analysis for a characteristic")
+    p_spc.add_argument("id", type=int)
+    sub.add_parser("schema", help="print generated SQL for QMS modules")
+
     return parser
+
+
+def _parse_pairs(pairs) -> dict:
+    out = {}
+    for p in pairs:
+        if "=" not in p:
+            raise ValueError(f"Expected field=value, got {p!r}")
+        k, v = p.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def _run_module_command(args, core: QMSCore) -> Optional[int]:
+    """Handle registry-driven commands; return None if not handled."""
+    import json
+
+    from qms.records import RecordService
+    from qms.registry import ENTITIES, get_entity
+    from qms import reports
+
+    svc = RecordService(core)
+    cmd = args.command
+    if cmd == "modules":
+        for e in ENTITIES:
+            parent = f" (child of {e.parent[1]})" if e.parent else ""
+            statuses = " | ".join(e.statuses) if e.statuses else "-"
+            print(f"{e.key:24} {e.label}{parent}  [{statuses}]")
+        return 0
+    if cmd == "list":
+        e = get_entity(args.module)
+        for r in svc.list(args.module, {"status": args.status} if e.has_status else {}, args.search):
+            print(f"#{r['id']:<5} {svc.display(args.module, r):60} {r.get('status', '')}")
+        return 0
+    if cmd == "show":
+        print(json.dumps(svc.require(args.module, args.id), indent=2, default=str))
+        return 0
+    if cmd == "create":
+        r = svc.create(args.module, _parse_pairs(args.fields), args.user)
+        print(f"Created {args.module} #{r['id']} ({svc.display(args.module, r)})")
+        return 0
+    if cmd == "update":
+        svc.update(args.module, args.id, _parse_pairs(args.fields), args.user, args.reason)
+        print(f"Updated {args.module} #{args.id}")
+        return 0
+    if cmd == "transition":
+        r = svc.transition(args.module, args.id, args.status, args.user, args.reason)
+        print(f"{args.module} #{args.id} is now {r['status']}")
+        return 0
+    if cmd == "kpis":
+        for k, v in reports.kpis(svc).items():
+            print(f"{k:28} {v}")
+        return 0
+    if cmd == "due":
+        for d in reports.due_items(svc, args.days):
+            flag = "OVERDUE" if d["overdue"] else "due    "
+            print(f"{flag} {d['due']}  {d['label']:32} {d['record']}  ({d['field']})")
+        return 0
+    if cmd == "spc":
+        char, rows, res = reports.spc_analysis(svc, args.id)
+        print(f"{char['char_code']} {char['name']}  subgroups={len(rows)}")
+        for k in ("center", "ucl", "lcl", "r_bar", "cp", "cpk", "pp", "ppk", "out_of_spec"):
+            print(f"  {k:12} {getattr(res, k)}")
+        print(f"  in_control   {res.in_control}")
+        for i, rule in res.violations:
+            print(f"  point {i + 1}: {rule}")
+        return 0
+    if cmd == "schema":
+        from qms.registry import schema_sql
+        print(schema_sql())
+        return 0
+    return None
 
 
 def _prompt_password() -> str:
@@ -133,6 +247,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             db.init_schema()
             print(f"Database initialized at {db.db_path}")
             return 0
+
+        if args.command == "serve":
+            db.close()
+            from qms.web import serve
+
+            serve(args.db_path, args.host, args.port)
+            return 0
+
+        if args.command == "seed-demo":
+            from qms.seed import DEMO_PASSWORD, seed_demo
+
+            db.init_schema()
+            ids = seed_demo(core)
+            print("Demo data loaded. Users (password: %s):" % DEMO_PASSWORD)
+            for name, uid in ids.items():
+                print(f"  #{uid} {name}")
+            return 0
+
+        try:
+            handled = _run_module_command(args, core)
+        except (ValueError, LookupError, PermissionError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if handled is not None:
+            return handled
 
         # ---- add-user -----------------------------------------------------
         if args.command == "add-user":
