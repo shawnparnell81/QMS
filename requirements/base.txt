@@ -1,0 +1,2 @@
+# Core runtime dependencies for Automotive-QMS
+# Pin versions for reproducible builds in an automotive quality context.
