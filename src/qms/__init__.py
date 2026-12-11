@@ -13,6 +13,10 @@ from qms.models import (
     Document,
     Audit,
     Finding,
+    User,
+    AuditLog,
+    VALID_ROLES,
+    ROLE_PERMISSIONS,
 )
 from qms.core import QMSCore
 
@@ -23,5 +27,9 @@ __all__ = [
     "Document",
     "Audit",
     "Finding",
+    "User",
+    "AuditLog",
+    "VALID_ROLES",
+    "ROLE_PERMISSIONS",
     "QMSCore",
 ]
